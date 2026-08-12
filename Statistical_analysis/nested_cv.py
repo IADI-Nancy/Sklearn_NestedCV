@@ -212,7 +212,7 @@ class NestedCV(BaseEstimator):
     @staticmethod
     def _make_indexable(X, y=None, groups=None):
         X, y, groups = indexable(X, y, groups)
-        return X, y
+        return X, y, groups
 
     def _get_inner_param_optimizer(self, inner_model, inner_cv):
         raise NotImplementedError('_get_inner_param_optimizer not implemented')
