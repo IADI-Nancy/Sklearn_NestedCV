@@ -10,7 +10,8 @@ from sklearn.model_selection._split import check_cv
 from sklearn.base import is_classifier
 from sklearn.model_selection import GridSearchCV, RandomizedSearchCV
 from sklearn.metrics._scorer import check_scoring, _check_multimetric_scoring
-from sklearn.utils.validation import check_is_fitted, check_memory
+from sklearn.utils.validation import check_is_fitted, check_memory, indexable
+from sklearn.utils._indexing import _safe_indexing
 from sklearn.exceptions import NotFittedError
 from sklearn.base import BaseEstimator, clone
 from joblib import Memory
@@ -209,15 +210,8 @@ class NestedCV(BaseEstimator):
             check_is_fitted(self, attributes=["best_estimator_"])
 
     @staticmethod
-    def _check_X_Y(X, y=None):
-        if isinstance(X, pd.DataFrame) or isinstance(X, pd.Series):
-            X = X.to_numpy()
-        X = np.array(X)
-        assert len(X.shape) == 2, 'X array must 2D'
-        if y is not None:
-            if isinstance(y, pd.DataFrame) or isinstance(y, pd.Series):
-                y = y.to_numpy()
-            y = np.array(y)
+    def _make_indexable(X, y=None, groups=None):
+        X, y, groups = indexable(X, y, groups)
         return X, y
 
     def _get_inner_param_optimizer(self, inner_model, inner_cv):
@@ -321,7 +315,7 @@ class NestedCV(BaseEstimator):
             Model when refit on the whole dataset with hyperparameter optimized by GridSearch CV.
             Available only if refit == True.
         """
-        X, y = self._check_X_Y(X, y)
+        X, y, groups = self._make_indexable(X, y, groups)
 
         if self.pipeline_options is None:
             self.pipeline_options_ = {}
@@ -359,9 +353,9 @@ class NestedCV(BaseEstimator):
         for k_outer, (train_outer_index, test_outer_index) in enumerate(outer_cv.split(X, y, groups)):
             if self.verbose > 1:
                 print('\n-----------------\n{0}/{1} <-- Current outer fold'.format(k_outer + 1, outer_cv.get_n_splits()))
-            X_train_outer, X_test_outer = X[train_outer_index], X[test_outer_index]
-            y_train_outer, y_test_outer = y[train_outer_index], y[test_outer_index]
-            groups_train_outer = None if groups is None else np.asarray(groups)[train_outer_index]
+            X_train_outer, X_test_outer = _safe_indexing(X, train_outer_index), _safe_indexing(X, test_outer_index)
+            y_train_outer, y_test_outer = _safe_indexing(y, train_outer_index), _safe_indexing(y, test_outer_index)
+            groups_train_outer = None if groups is None else _safe_indexing(groups, train_outer_index)
             with self._memory_context() as memory:
                 inner_model = clone(self.model)
                 inner_model.set_params(memory=memory)

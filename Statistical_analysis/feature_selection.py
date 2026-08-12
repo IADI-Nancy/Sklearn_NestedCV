@@ -7,7 +7,7 @@ from itertools import combinations
 from sklearn.feature_selection import mutual_info_classif
 from sklearn.base import BaseEstimator, MetaEstimatorMixin, clone
 from sklearn.feature_selection import SelectorMixin
-from sklearn.utils.validation import validate_data, column_or_1d, check_is_fitted
+from sklearn.utils.validation import validate_data, column_or_1d, check_is_fitted, check_consistent_length
 from sklearn.utils.multiclass import check_classification_targets, type_of_target
 from sklearn.utils import check_random_state
 
@@ -54,8 +54,10 @@ class FilterFeatureSelection(SelectorMixin, BaseEstimator):
     """
     _SCORING_METHODS = {"pearson_corr": False, "spearman_corr": False, 
                         "auc_roc": False, "mi_classif": False, "wlcx_score": False,
-                        "kruskal_score": False}
+                        "kruskal_score": False,
+                        "cox_cindex": False, "cox_partial_likelihood": False}
     _RANKING_METHODS = {'mrmr'}
+    _SURVIVAL_METHODS = {"cox_cindex", "cox_partial_likelihood"}
     # TODO: implement more inbuild functions like multivariate selection algorithm
     #  (see skfeature : https://github.com/jundongl/scikit-feature)
     # TODO : implement t-test, chisquare
@@ -230,6 +232,61 @@ class FilterFeatureSelection(SelectorMixin, BaseEstimator):
     def mi_classif(self, X, y):
         score = mutual_info_classif(X, y, random_state=self.random_state)
         return score
+    
+    @staticmethod
+    def cox_cindex(X, y):
+        try:
+            from sksurv.linear_model import CoxPHSurvivalAnalysis
+        except ImportError as exc:
+            raise ImportError("The 'cox_cindex' method requires scikit-survival.") from exc
+        X = np.asarray(X, dtype=float)
+        n_features = X.shape[1]
+        scores = np.full(n_features, 0.5)
+
+        for j in range(n_features):
+            xj = X[:, [j]]
+            try:
+                model = CoxPHSurvivalAnalysis(alpha=0.0)
+                model.fit(xj, y)
+                scores[j] = model.score(xj, y)
+            except Exception:
+                scores[j] = 0.5
+        return scores
+    
+    @staticmethod
+    def cox_partial_likelihood(X, y):
+        """
+        Score each feature by improvement in Cox partial log-likelihood
+        versus the null risk score.
+
+        Higher = better.
+        """
+        try:
+            from sksurv.linear_model import CoxPHSurvivalAnalysis
+            from sksurv.ensemble._coxph_loss import coxph_loss
+        except ImportError as exc:
+            raise ImportError("The 'cox_partial_likelihood' method requires scikit-survival.") from exc
+        X = np.asarray(X, dtype=float)
+        event_field, time_field = y.dtype.names[:2]
+        event = np.asarray(y[event_field], dtype=bool)
+        time = np.asarray(y[time_field], dtype=float)
+
+        n_features = X.shape[1]
+        scores = np.zeros(n_features)
+        null_risk = np.zeros(len(y), dtype=float)
+        null_loss = coxph_loss(event, time, null_risk)
+
+        for j in range(n_features):
+            xj = X[:, [j]]
+            try:
+                estimator = CoxPHSurvivalAnalysis(alpha=0.0)
+                estimator.fit(xj, y)
+                risk = estimator.predict(xj)
+                fitted_loss = coxph_loss(event, time, risk)
+                scores[j] = null_loss - fitted_loss
+            except Exception:
+                scores[j] = 0.0
+        return scores
 
     # === Ranking methods ===
     @staticmethod
@@ -314,16 +371,27 @@ class FilterFeatureSelection(SelectorMixin, BaseEstimator):
         """
         self._validate_parameters()
         X, y = validate_data(self, X=X, y=y, reset=True, ensure_2d=True, dtype="numeric", ensure_all_finite=True)
-        y = column_or_1d(y)
-        check_classification_targets(y)
-        self.classes_ = np.unique(y)
-        if self.classes_.size < 2:
-            raise ValueError("y must contain at least two classes.")
-        fs_func, ranking_done, score_indicator_lower = self._resolve_selection_method()            
+        if y is None:
+            raise ValueError("y must be provided.")
+        check_consistent_length(X, y)
+        fs_func, ranking_done, score_indicator_lower = self._resolve_selection_method()
+        method_name = (self.method.lower() if isinstance(self.method, str) else None)
+        is_survival = method_name in self._SURVIVAL_METHODS
+        if is_survival:
+            if (not isinstance(y, np.ndarray) or y.dtype.names is None or not {"event", "time"}.issubset(y.dtype.names)):
+                raise ValueError(f"{self.method!r} requires a structured survival target with 'event' and 'time' fields.")
+            stratification_y = y["event"].astype(int)
+        else:
+            y = column_or_1d(y)
+            check_classification_targets(y)
+            self.classes_ = np.unique(y)
+            if self.classes_.size < 2:
+                raise ValueError("y must contain at least two classes.")
+            stratification_y = y          
         self.n_selected_features_ = self._resolve_n_selected_features(self.n_features_in_)
         if self.bootstrap:
             aggregation_method = self._resolve_aggregation_method()
-            bsamples_index = self._generate_bootstrap_indices(y)
+            bsamples_index = self._generate_bootstrap_indices(stratification_y)
             if ranking_done:
                 bootstrap_ranks = np.array([self._validate_method_output(fs_func(X[_, :], y[_]), self.n_features_in_) for _ in bsamples_index])
             else:
