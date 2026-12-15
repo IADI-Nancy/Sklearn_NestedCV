@@ -236,21 +236,33 @@ class FilterFeatureSelection(SelectorMixin, BaseEstimator):
     @staticmethod
     def cox_cindex(X, y):
         try:
-            from sksurv.linear_model import CoxPHSurvivalAnalysis
+            from sksurv.metrics import concordance_index_censored
         except ImportError as exc:
-            raise ImportError("The 'cox_cindex' method requires scikit-survival.") from exc
+            raise ImportError(
+                "The 'cox_cindex' method requires scikit-survival."
+            ) from exc
+    
         X = np.asarray(X, dtype=float)
+    
+        event_field, time_field = y.dtype.names[:2]
+        event = np.asarray(y[event_field], dtype=bool)
+        time = np.asarray(y[time_field], dtype=float)
+    
         n_features = X.shape[1]
-        scores = np.full(n_features, 0.5)
-
+        scores = np.full(n_features, 0.5, dtype=float)
+    
         for j in range(n_features):
-            xj = X[:, [j]]
+            xj = X[:, j]
+            if not np.all(np.isfinite(xj)):
+                continue
             try:
-                model = CoxPHSurvivalAnalysis(alpha=0.0)
-                model.fit(xj, y)
-                scores[j] = model.score(xj, y)
-            except Exception:
-                scores[j] = 0.5
+                c_positive = concordance_index_censored(event_indicator=event, event_time=time, estimate=xj)[0]
+                c_negative = concordance_index_censored(event_indicator=event, event_time=time, estimate=-xj)[0]
+                score = max(c_positive, c_negative)
+                if np.isfinite(score):
+                    scores[j] = float(score)
+            except ValueError:
+                continue
         return scores
     
     @staticmethod
@@ -275,17 +287,25 @@ class FilterFeatureSelection(SelectorMixin, BaseEstimator):
         scores = np.zeros(n_features)
         null_risk = np.zeros(len(y), dtype=float)
         null_loss = coxph_loss(event, time, null_risk)
+        if not np.isfinite(null_loss):
+            return scores
 
         for j in range(n_features):
             xj = X[:, [j]]
             try:
-                estimator = CoxPHSurvivalAnalysis(alpha=0.0)
+                estimator = CoxPHSurvivalAnalysis(alpha=1e-6)
                 estimator.fit(xj, y)
                 risk = estimator.predict(xj)
+                if not np.all(np.isfinite(risk)):
+                    continue
                 fitted_loss = coxph_loss(event, time, risk)
-                scores[j] = null_loss - fitted_loss
+                if not np.isfinite(fitted_loss):
+                    continue
+                score = null_loss - fitted_loss
+                if np.isfinite(score):
+                    scores[j] = score
             except Exception:
-                scores[j] = 0.0
+                continue
         return scores
 
     # === Ranking methods ===
